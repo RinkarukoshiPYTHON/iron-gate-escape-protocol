@@ -829,6 +829,23 @@
       [[-1],[1]].forEach(s=>{ const w=new THREE.Mesh(new THREE.TorusGeometry(.34,.07,8,16),MAT.dark); w.position.set(0,.34,s*.85); bike.add(w); });
       colliders.push({x1:26.8,x2:29.2,z1:-73.2,z2:-70.8,y1:0,y2:1.2,level:'surface',dead:false}); }
     signMesh('NORTH FENCE — WEAK SPOT',30,1.6,-49.2,0,6);
+    /* Ambient life: kitchen steam, shower steam, laundry vapour — the place breathes */
+    const fxPuffs=[];
+    (function(){ const puffMat=new THREE.MeshBasicMaterial({color:0xdfe8ea,transparent:true,opacity:.16,depthWrite:false});
+      const spots=[[57,2.2,-36],[58.5,2.2,-35],[-9,2.1,33],[-13,2.1,33],[-50,1.6,3.6],[-45,1.6,3.6],[28,1.2,10]];
+      for(let i=0;i<21;i++){ const s=spots[i%spots.length]; const m=new THREE.Mesh(new THREE.SphereGeometry(rand(.22,.42),7,6),puffMat.clone());
+        m.position.set(s[0]+rand(-.5,.5),s[1],s[2]+rand(-.5,.5)); worldGroup.add(m);
+        fxPuffs.push({m,baseY:s[1],ph:rand(0,6),sp:rand(.25,.5)}); } })();
+    function updateFX(dt){ const t=performance.now()*.001;
+      for(const f of fxPuffs){ const k=(t*f.sp+f.ph)%1; f.m.position.y=f.baseY+k*1.5; f.m.material.opacity=.16*(1-k); const sc=.7+k*.9; f.m.scale.set(sc,sc,sc); } }
+    /* Gang graffiti — turf you can read off the walls */
+    (function(){ function tag(text,color,x,y,z,ry){ const c=document.createElement('canvas'); c.width=512; c.height=128; const g2=c.getContext('2d');
+        g2.clearRect(0,0,512,128); g2.font='900 64px sans-serif'; g2.textAlign='center'; g2.shadowColor='#000'; g2.shadowBlur=8;
+        g2.fillStyle=color; g2.fillText(text,256,84);
+        const sp=new THREE.Mesh(new THREE.PlaneGeometry(5.5,1.35),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));
+        sp.position.set(x,y,z); if(ry) sp.rotation.y=ry; worldGroup.add(sp); }
+      tag('IRON WOLVES','#ffb020',2,2.2,-24.2,0); tag('SERPENTS','#57c256',40,2.2,-23.4,0);
+      tag('SAINTS','#dfe8f2',2,2.4,-27.4,0); tag('BLACK HAND','#e33e3e',-43,2.4,29.4,Math.PI); })();
     /* TUNNELS (y=-6) */
     const TUN_Y=-6;
     function tunFloor(x1,x2,z1,z2){ plane(x2-x1,z2-z1,MAT.tunnelFloor,(x1+x2)/2,TUN_Y,(z1+z2)/2);
@@ -1086,8 +1103,27 @@
       for(const n of npcs){ if(n.down) continue; if(dist2d(n.x,n.z,P.x,P.z)>12) continue;
         if(n.gang&&G.gang===n.gang) n.mem.opinion=clamp(n.mem.opinion+severity*.4,-100,100);
         else if(n.pers.kind>.6) n.mem.opinion=clamp(n.mem.opinion-severity*.5,-100,100); } }
-    let npcTick=0, lastPhase='';
-    function updateNPCs(dt){ npcTick-=dt;
+    let npcTick=0, lastPhase='', brainT=0;
+    // Smart brain tick (2x/sec): grudges, turf pride, gang colors actually matter.
+    function npcBrain(dt){ brainT-=dt; if(brainT>0) return; brainT=.5;
+      if(P.level!=='surface'||dlgOpen||panelOpen) return;
+      const pz=turfZoneOf(P.x,P.z); const owner=pz?turfOwner(pz):null;
+      for(const n of npcs){ if(n.down||n.state==='fight'||n.state==='flee') continue;
+        const d=dist2d(n.x,n.z,P.x,P.z); if(d>5) continue;
+        // Grudge: you dropped him before and he is brave — he remembers.
+        if(n.mem.fights>0&&npcOpinion(n)<-35&&n.pers.brave>.6&&Math.random()<.35){
+          n.state='fight'; n.fightTarget='player'; n.atkCd=.7; n.mood='angry'; n.moodT=25;
+          toast(n.name.split(' — ')[0]+': "I remember you." — he swings!','bad'); AU.punch(); continue; }
+        // Turf pride: rival colors standing on his gang's turf, low rep = confrontation.
+        if(pz&&owner===n.gang&&n.gang&&G.gang&&n.gang!==G.gang&&G.gangRep[n.gang]<-15&&n.pers.brave>.55&&d<3.6&&Math.random()<.4){
+          n.state='fight'; n.fightTarget='player'; n.atkCd=.9; n.mood='angry'; n.moodT=20;
+          toast(n.name.split(' — ')[0]+': "Wrong colors on '+GANGS[n.gang].name+' turf!"','bad'); continue; }
+        // Cowards clear out when a chase / lockdown is live near them.
+        if(chaseMode&&n.pers.brave<.4&&d<9){ n.state='flee'; n.stateT=rand(2,3.5); n.fleeX=n.x+(n.x-P.x)*1.6+rand(-2,2); n.fleeZ=n.z+(n.z-P.z)*1.6+rand(-2,2); n.mood='afraid'; n.moodT=15; }
+        // Allies drift toward you when you are hurt — Doc energy, no magic healing, just presence + tip.
+        if(G.hp<30&&n.pers.kind>.75&&npcOpinion(n)>20&&d<4&&!G.flags['allytip_'+n.id+'_'+G.day]){ G.flags['allytip_'+n.id+'_'+G.day]=1;
+          toast(n.name.split(' — ')[0]+': "Infirmary. Trixie. Now — you look half dead."'); } } }
+    function updateNPCs(dt){ npcTick-=dt; npcBrain(dt);
       const phase=routine().name;
       if(phase!==lastPhase){ lastPhase=phase; for(const n of npcs){ if(!n.down&&n.state==='routine') n.target=null; } }
       for(const n of npcs){ const g=n.g;
@@ -1098,7 +1134,9 @@
         if(n.state==='flee'){ tx=n.fleeX; tz=n.fleeZ; spd=3.4; n.stateT-=dt;
           if(n.stateT<=0||dist2d(n.x,n.z,tx,tz)<.8){ n.state='routine'; n.target=null; } }
         else if(n.state==='fight'){ const t=n.fightTarget;
-          if(!t||(t=== 'player'&&G.hp<=0)){ n.state='routine'; }
+          if((!t&&!G.war)||(t==='player'&&G.hp<=0)||(t&&t!=='player'&&t.down)){ if(G.war&&(n.gang===G.war.a||n.gang===G.war.b)&&n.warSpot){ tx=n.warSpot[0]; tz=n.warSpot[1]; spd=2.6; }
+            else if(!t&&G.war){ /* hold position in war */ animHuman(g,0,dt); g.position.set(n.x,0,n.z); continue; }
+            else n.state='routine'; }
           else { const ex=t==='player'?P.x:t.x, ez=t==='player'?P.z:t.z; const d=dist2d(n.x,n.z,ex,ez);
             if(d>1.5){ tx=ex; tz=ez; spd=3.1; }
             else { n.faceA=Math.atan2(ex-n.x,ez-n.z); g.rotation.y=n.faceA;
@@ -1136,17 +1174,18 @@
         if(G.war) warHitCheck(n); }
       else if(src==='player'&&n.state!=='fight'&&n.pers.brave>.35){ n.state='fight'; n.fightTarget='player'; n.atkCd=.6; } }
     /* ==================== DRUGS ECONOMY ==================== */
+    function jobDealProgress(){ if(G.job&&G.job.type==='deal'){ G.job.progress=Math.min(G.job.need,(G.job.progress||0)+1); if(G.job.progress>=G.job.need) toast('Job complete — turn in at the Jobs Board.'); renderHUD(); } }
     function drugPrice(item){ const base=G.drugPrices[item]||10; const dealerCut=1; return Math.max(3,Math.round(base*dealerCut)); }
     function dailyDrugMarket(){ G.drugPrices.weed=Math.round(clamp(G.drugPrices.weed+rand(-4,5),6,24));
       G.drugPrices.pills=Math.round(clamp(G.drugPrices.pills+rand(-7,8),14,48));
       if(Math.random()<.3) toast('Word spreads: '+((Math.random()<.5)?'weed':'pills')+' prices moved today.'); }
     function buyDrug(item,payWith){ const price=drugPrice(item);
       if(payWith==='cigs'){ const cost=Math.max(1,Math.round(price/6)); if(G.cigs<cost){ toast('Need '+cost+' cigs.','bad'); return; }
-        if(give(item,true)){ G.cigs-=cost; G.dealsDone++; AU.cash(); toast('Bought '+ITEMS[item].name+' — '+cost+' cigs. Hide it.'); renderHUD(); } }
+        if(give(item,true)){ G.cigs-=cost; G.dealsDone++; jobDealProgress(); AU.cash(); toast('Bought '+ITEMS[item].name+' — '+cost+' cigs. Hide it.'); renderHUD(); } }
       else { if(G.cash<price){ toast('Need $'+price+'.','bad'); return; }
-        if(give(item,true)){ G.cash-=price; G.dealsDone++; AU.cash(); toast('Bought '+ITEMS[item].name+' — $'+price+'. Hide it.'); renderHUD(); } } }
+        if(give(item,true)){ G.cash-=price; G.dealsDone++; jobDealProgress(); AU.cash(); toast('Bought '+ITEMS[item].name+' — $'+price+'. Hide it.'); renderHUD(); } } }
     function sellDrug(item,toGang){ const it=G.inv.indexOf(item); if(it<0) return; const price=Math.round(drugPrice(item)*rand(.85,1.1));
-      G.inv.splice(it,1); G.cash+=price; G.earned+=price; G.dealsDone++; AU.cash();
+      G.inv.splice(it,1); G.cash+=price; G.earned+=price; G.dealsDone++; jobDealProgress(); AU.cash();
       toast('Sold '+ITEMS[item].name+' for $'+price+'.'); 
       if(toGang) gangRep(toGang,3,'moving product');
       const tz=turfZoneOf(P.x,P.z); if(tz&&toGang) turfShift(tz,toGang,2);
@@ -1216,6 +1255,13 @@
 
     /* ==================== DIALOGUE ENGINE ==================== */
     let DLG=null, typeTimer=null;
+    // Clone a dialogue tree WITHOUT killing its functions.
+    // JSON.parse(JSON.stringify(...)) strips every do/if callback — that was
+    // the root cause of dead Trade / Join / Buy buttons in the last build.
+    function cloneDlg(tree){ const nodes={}; for(const k in tree.nodes){ const n=tree.nodes[k]; const nn={};
+        for(const p in n) nn[p]=n[p];
+        if(n.choices) nn.choices=n.choices.map(c=>{ const cc={}; for(const q in c) cc[q]=c[q]; return cc; });
+        nodes[k]=nn; } return {nodes}; }
     function startDialogue(tree,startNode){ const t=(typeof tree==='string')?DLGS[tree]:tree; if(!t) return;
       DLG={tree:t,node:null,typing:false,full:'',shown:0}; dlgOpen=true; $('dlgBox').classList.remove('hidden'); showDlgNode(startNode||'start'); }
     function showDlgNode(id){ const n=DLG.tree.nodes[id]; if(!n){ endDialogue(); return; } DLG.node=n; DLG.nodeId=id;
@@ -1614,20 +1660,20 @@
       act:()=>{ npc.mem.met=true; npc.mem.lastDay=G.day; const t=fn(npc); if(t) startDialogue(t); }}); }
     function talkTree(npc,treeId){ const n=npcs.find(v=>v.id===npc.id); 
       return {nodes:Object.assign({},DLGS[treeId].nodes)}; }
-    npcInter(NPCBY.kiko,n=>{ const t=JSON.parse(JSON.stringify(DLGS.kiko)); t.nodes.start.text=greetLine(n)+' (Kiko remembers: opinion '+Math.round(npcOpinion(n))+')';
+    npcInter(NPCBY.kiko,n=>{ const t=cloneDlg(DLGS.kiko); t.nodes.start.text=greetLine(n)+' (Kiko remembers: opinion '+Math.round(npcOpinion(n))+')';
       t.nodes.start.choices.splice(1,0,giftChoice(n),insultChoice(n)); return t; });
-    npcInter(NPCBY.brutus,n=>{ const t=JSON.parse(JSON.stringify(DLGS.brutus)); t.nodes.start.text=greetLine(n); return t; });
-    npcInter(NPCBY.kobra,n=>{ const t=JSON.parse(JSON.stringify(DLGS.kobra)); t.nodes.start.text=greetLine(n)+' Weed $'+drugPrice('weed')+' · Pills $'+drugPrice('pills')+' today.'; return t; });
-    npcInter(NPCBY.padre,n=>{ const t=JSON.parse(JSON.stringify(DLGS.padre)); t.nodes.start.text=greetLine(n); return t; });
-    npcInter(NPCBY.maldito,n=>{ const t=JSON.parse(JSON.stringify(DLGS.maldito));
+    npcInter(NPCBY.brutus,n=>{ const t=cloneDlg(DLGS.brutus); t.nodes.start.text=greetLine(n); return t; });
+    npcInter(NPCBY.kobra,n=>{ const t=cloneDlg(DLGS.kobra); t.nodes.start.text=greetLine(n)+' Weed $'+drugPrice('weed')+' · Pills $'+drugPrice('pills')+' today.'; return t; });
+    npcInter(NPCBY.padre,n=>{ const t=cloneDlg(DLGS.padre); t.nodes.start.text=greetLine(n); return t; });
+    npcInter(NPCBY.maldito,n=>{ const t=cloneDlg(DLGS.maldito);
       t.nodes.start.text=G.bossDown?'...':(G.gang==='blackhand'?'\"My hand returns.\"':(G.gangRep.blackhand>=40?'"The house knows your name now. Sit."':'"Block B. My country. State your business — tribute, product, or permission."'));
       return t; });
-    npcInter(NPCBY.slim,n=>{ const t=JSON.parse(JSON.stringify(DLGS.slim)); t.nodes.start.text='"Psst. Prices today: weed '+Math.max(1,Math.round(drugPrice('weed')/6))+' cigs, pills '+Math.max(1,Math.round(drugPrice('pills')/6))+' cigs. Guards never check the showers. Almost never."'; return t; });
-    npcInter(NPCBY.trixie,n=>{ const t=JSON.parse(JSON.stringify(DLGS.trixie)); t.nodes.start.text='"Hungry, hurt, or shopping?"'; return t; });
+    npcInter(NPCBY.slim,n=>{ const t=cloneDlg(DLGS.slim); t.nodes.start.text='"Psst. Prices today: weed '+Math.max(1,Math.round(drugPrice('weed')/6))+' cigs, pills '+Math.max(1,Math.round(drugPrice('pills')/6))+' cigs. Guards never check the showers. Almost never."'; return t; });
+    npcInter(NPCBY.trixie,n=>{ const t=cloneDlg(DLGS.trixie); t.nodes.start.text='"Hungry, hurt, or shopping?"'; return t; });
     npcInter(NPCBY.bok,()=>'bok');
-    npcInter(NPCBY.bato,n=>{ const t=JSON.parse(JSON.stringify(DLGS.bato)); t.nodes.start.text=greetLine(n); return t; });
+    npcInter(NPCBY.bato,n=>{ const t=cloneDlg(DLGS.bato); t.nodes.start.text=greetLine(n); return t; });
     npcInter(NPCBY.jr,()=>'jr');
-    ['dado','pogi','taba','wolf2','serp2','saint2','enforcer1','enforcer2'].forEach(id=>{ npcInter(NPCBY[id],n=>{ const t=JSON.parse(JSON.stringify(DLGS.inmate));
+    ['dado','pogi','taba','wolf2','serp2','saint2','enforcer1','enforcer2'].forEach(id=>{ npcInter(NPCBY[id],n=>{ const t=cloneDlg(DLGS.inmate);
       t.nodes.start.text=greetLine(n)+(n.gang?(' I run with '+GANGS[n.gang].name+'. Turf here: '+(TURF_ZONES[turfZoneOf(n.x,n.z)]||'open ground')+' belongs to '+(turfOwner(turfZoneOf(n.x,n.z))?GANGS[turfOwner(turfZoneOf(n.x,n.z))].name:'nobody')+'.'):'');
       t.nodes.start.choices.push(giftChoice(n),insultChoice(n)); return t; }); });
     addInter({fx:()=>VANCE.x,fz:()=>VANCE.z,y:0,r:2.6,label:()=>'Talk — Warden Vance',act:()=>startDialogue('vance')});
@@ -1644,12 +1690,11 @@
       if(G.job){ ch.push({t:'Turn in: '+G.job.label+' ('+Math.min(G.job.progress,G.job.need)+'/'+G.job.need+')',go:'_turnin',if:()=>G.job.progress>=G.job.need,do:()=>{ G.cash+=G.job.reward; G.earned+=G.job.reward; G.jobsDone++; G.rep+=3; AU.quest(); toast('Job done! +$'+G.job.reward); G.job=null; renderHUD(); }});
         ch.push({t:'Abandon current job',go:null,do:()=>{ G.job=null; toast('Job abandoned.'); renderHUD(); }}); }
       else { JOB_POOL.forEach(j=>{ ch.push({t:j.label+' — $'+j.reward,go:null,do:()=>{ G.job={type:j.type,label:j.label,need:j.need,reward:j.reward,progress:0};
-          if(j.type==='deal'){ const iv=setInterval(()=>{ if(!G.job||G.job.type!=='deal'){ clearInterval(iv); return; } G.job.progress=Math.min(j.need,G.dealsDone-(G.job.dealBase||0)); if(G.job.progress>=j.need) clearInterval(iv); },800); G.job.dealBase=G.dealsDone; }
           if(j.type==='deliver'){ give('stash_item',true); toast('Package in your bag. Take it to Dado (yard). It reads as contraband — stash risk is yours.'); }
           toast('Job accepted: '+j.label); renderHUD(); }}); }); }
       const turfTxt=Object.keys(TURF_ZONES).map(z=>TURF_ZONES[z]+': '+(turfOwner(z)?GANGS[turfOwner(z)].name:'—')).join(' · ');
       ch.push({t:'Close',go:null});
-      startDialogue({nodes:{start:{who:'inmate',name:'JOBS BOARD',text:'TURF NOW — '+turfTxt+'.  '+(G.job?('ACTIVE: '+G.job.label+' ('+Math.min(G.job.progress,G.job.need)+'/'+G.job.need+')'):'Pick one job at a time.'),choices:ch}}}); }
+      startDialogue({nodes:{start:{who:'inmate',name:'JOBS BOARD',text:(G.job?('ACTIVE: '+G.job.label+' ('+Math.min(G.job.progress,G.job.need)+'/'+G.job.need+')'):'One job at a time. Turf: '+turfTxt),choices:ch}}}); }
     function checkJob(){ if(!G.job) return;
       if(G.job.type==='deliver'&&has('stash_item')&&dist2d(P.x,P.z,NPCBY.dado.x,NPCBY.dado.z)<3){ /* delivered by talking proximity check below */ }
       if(G.job.progress>=G.job.need) toast('Job complete — turn in at the Jobs Board.'); renderHUD(); }
@@ -1717,7 +1762,15 @@
       if(m===21*60&&!G.flags['a'+key]){ G.flags['a'+key]=1; AU.doorSlam(); toast('21:00 LIGHTS OUT','bad'); }
       if(m===22*60&&G.flags.blackoutDay===G.day&&!G.flags['bo'+G.day]){ G.flags['bo'+G.day]=1; toast('The lights DIE. Bok\u2019s blackout — tower cones are blind!','bad'); AU.doorSlam(); }
       if(G.flags.distractionDay===G.day&&m===21*60+15) toast('Kitchen fire — guards distracted!','bad');
-      if(m===18*60+30&&!G.flags['war'+G.day]){ G.flags['war'+G.day]=1; maybeStartWar(); } }
+      if(m===18*60+30&&!G.flags['war'+G.day]){ G.flags['war'+G.day]=1; maybeStartWar(); }
+      // Living-prison events — the day is never just a clock.
+      if(m===9*60+30&&!G.flags['ev_shake'+G.day]){ G.flags['ev_shake'+G.day]=1;
+        if(carryingContra()&&P.level==='surface'&&zoneOf(P.x,P.z)!=='blocka'){ G.suspicion=Math.min(100,G.suspicion+22); toast('SHAKEDOWN! Guards pat pockets in the halls — heat up. Stash contraband in your cell.','bad'); AU.clank(); }
+        else toast('SHAKEDOWN in the halls. Clean men walk slow and smile.'); }
+      if(m===15*60&&!G.flags['ev_insp'+G.day]){ G.flags['ev_insp'+G.day]=1;
+        toast('WARDEN INSPECTION — Vance walks the yard. Look busy, look boring.'); const v=VANCE; v.x=P.x+rand(-6,6); v.z=P.z+rand(-6,6); }
+      if(m===10*60+15&&!G.flags['ev_rush'+G.day]){ G.flags['ev_rush'+G.day]=1; toast('Kitchen delivery just landed — crate in the cafeteria restocked.'); delete G.flags['crate_'+G.day]; }
+      if(m===19*60+30&&!G.flags['ev_lock'+G.day]){ G.flags['ev_lock'+G.day]=1; toast('Cell doors rattle down the block. Lockdown is coming — get to Block A before 21:00.','bad'); } }
     function timeTick(dt){ G.mins+=dt*2; if(G.mins>=1440){ G.mins-=1440; G.day++; dailyReset(); dailyDrugMarket(); toast('Day '+G.day); }
       G.hunger=Math.max(0,G.hunger-dt*.16);
       if(G.hunger<=0){ G.hp=Math.max(1,G.hp-dt*1.2); if(Math.random()<dt*.2) toast('Starving. Eat at the cafeteria or buy a snack.','bad'); }
@@ -1965,12 +2018,12 @@
     function loop(){ requestAnimationFrame(loop); const now=performance.now();
       const dt=Math.min(.05,(now-lastT)/1000); lastT=now;
       try{
-        if(G.screen==='menu'){ const t=now*.00005;
+        if(G.screen==='menu'){ const t=now*.00005; updateFX(dt);
           camera.position.set(Math.sin(t)*58,24,Math.cos(t)*58); camera.lookAt(0,1,0); }
         else if(G.screen==='game'){
           const frozen=dlgOpen||panelOpen;
           if(!frozen){ timeTick(dt); movePlayer(dt); updateGuards(dt); updateNPCs(dt); updateWar(dt); questTick(dt); workCd=Math.max(0,workCd-dt); updateChannel(dt); }
-          scanInters(dt); updateFlash(); updateSky();
+          scanInters(dt); updateFlash(); updateSky(); updateFX(dt);
           hudT-=dt; if(hudT<=0){ hudT=.15; renderHUD(); renderQuest(); }
           drawMinimap(dt);
           if(G.flags.gateOpen&&gateL.position.x>-6.4){ gateL.position.x-=.9*dt; gateR.position.x+=.9*dt; }
